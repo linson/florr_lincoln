@@ -431,6 +431,7 @@ inline constexpr double glitchCompassApexCutMillis(Rarity rarity) {
     return kGlitchCompassApexCutStepMillis * static_cast<double>(rarityIndex(rarity) + 1);
 }
 inline constexpr double kBossUpgradeChance = 0.10;
+inline constexpr double kApexSpawnChance = 0.25;
 inline constexpr double kApexOverdueMinMillis = 3.0 * 60.0 * 60.0 * 1000.0;
 inline constexpr double kApexOverdueMaxMillis = 6.0 * 60.0 * 60.0 * 1000.0;
 

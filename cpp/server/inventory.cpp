@@ -5,9 +5,13 @@
 #include "server/game_server.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <optional>
+#include <random>
 
 #include "server/game_server_internal.h"
+#include "shared/core/types.h"
 #include "shared/game/config.h"
 
 namespace flix {
@@ -101,20 +105,31 @@ std::uint16_t wearStarterKit(PlayerRecord& record, int petals) {
     return basic;
 }
 
-/// What a brand-new account starts with.
-///
-/// An empty loadout is a flower that cannot fight anything, which makes the
-/// first minute of the game a walk through a field of mobs that can only hurt
-/// it. A whole bar of Basic petals -- every active slot full -- so a new
-/// flower starts with a complete ring rather than half of one, and the five
-/// spares beside them are exactly one craft batch -- a brand-new account can
-/// walk to the crafting panel and roll its first Unusual.
+/// What a brand-new account starts with: 10 random Apex petals equipped on
+/// the active bar and 10 more random Apex petals in the bag.
 void grantStarterKit(PlayerRecord& record) {
-    // A content set with no basic petal leaves a new account as it was made.
-    if (content().petalIndex("basic") == kInvalidIndex) return;
-    constexpr int kStartingSpares = 5;
-    giveToInventory(record, wearStarterKit(record, kNewAccountStarterPetals), Rarity::Common,
-                    kStartingSpares);
+    record.loadout.assign(kLoadoutSlots, std::nullopt);
+    const std::size_t petalCount = content().petalCount();
+    if (petalCount == 0) return;
+
+    static std::atomic<std::uint64_t> sequence{0};
+    std::random_device rd;
+    const std::uint64_t timeSeed = static_cast<std::uint64_t>(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    const std::uint64_t hwSeed =
+        (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+    const std::uint64_t seq = sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    Rng rng(timeSeed ^ hwSeed ^ (seq * 0x9E3779B97F4A7C15ull));
+
+    const std::uint32_t bound = static_cast<std::uint32_t>(petalCount);
+    for (int i = 0; i < kNewAccountStarterPetals && i < kLoadoutActiveSlots; ++i) {
+        const std::uint16_t slotPetal = static_cast<std::uint16_t>(rng.below(bound));
+        record.loadout[static_cast<std::size_t>(i)] =
+            petalItem(content().petal(slotPetal).id, Rarity::Apex);
+
+        const std::uint16_t bagPetal = static_cast<std::uint16_t>(rng.below(bound));
+        giveToInventory(record, bagPetal, Rarity::Apex, 1);
+    }
 }
 
 } // namespace flix

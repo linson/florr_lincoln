@@ -54,8 +54,9 @@ inline constexpr Rarity prestigeRarity(Rarity rolled) {
 }
 
 /// True for a tier that can never stand in a prestige realm.
+/// Apex is allowed through so every map shares the configured Apex spawn rate.
 inline constexpr bool barredFromPrestige(Rarity rarity) {
-    return rarityIndex(rarity) > rarityIndex(kPrestigeRarityCap);
+    return rarity != Rarity::Apex && rarityIndex(rarity) > rarityIndex(kPrestigeRarityCap);
 }
 
 /// `prestige_garden` -> `garden`; anything else unchanged.

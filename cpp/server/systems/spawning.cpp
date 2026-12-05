@@ -35,7 +35,9 @@ namespace {
 /// like any other band mob. Nothing above super ever stands in a twin.
 bool alwaysAwake(const ContentRegistry& content, std::uint16_t mobIndex, Rarity rarity,
                  bool prestige) {
-    if (isBossRarity(rarity) && !prestige) return true;
+    // Wild Apex mobs sleep when out of view so a 25% Apex spawn rate across
+    // all maps does not exhaust the global live mob cap.
+    if (isBossRarity(rarity) && rarity != Rarity::Apex && !prestige) return true;
     return mobIndex < content.mobCount() && content.mob(mobIndex).neverAmbient;
 }
 
@@ -2180,7 +2182,6 @@ Rarity SpawnSystem::rollBossUpgrade(World& world, const SpawnZone& zone, double 
         return nowMillis >= readyMillis && !topBossTaken(world, tier, zone.realm) &&
                bossRng_.chance(kBossUpgradeChance);
     };
-    if (rolls(clock.apexReadyMillis, Rarity::Apex)) return Rarity::Apex;
     if (rolls(clock.eternalReadyMillis, Rarity::Eternal)) return Rarity::Eternal;
     return Rarity::Super;
 }
@@ -2190,12 +2191,11 @@ bool SpawnSystem::prestigeRealm(Realm realm) const {
 }
 
 double SpawnSystem::bossCooldownLeft(Rarity rarity, Realm realm, double nowMillis) const {
-    if (rarity != Rarity::Eternal && rarity != Rarity::Apex) return 0.0;
+    if (rarity != Rarity::Eternal) return 0.0;
     const std::uint16_t slot = realmBiome_[realmIndex(realm)];
     if (slot >= bossClocks_.size()) return 0.0;
     const BiomeBossClock& clock = bossClocks_[slot];
-    const double ready = rarity == Rarity::Apex ? clock.apexReadyMillis : clock.eternalReadyMillis;
-    return std::max(0.0, ready - nowMillis);
+    return std::max(0.0, clock.eternalReadyMillis - nowMillis);
 }
 
 void SpawnSystem::chargeBossClock(Rarity rarity, Realm realm, double nowMillis) {
@@ -2214,35 +2214,10 @@ void SpawnSystem::restartBossClock(std::uint16_t slot, Rarity rarity, double now
     }
 }
 
-void SpawnSystem::spawnOverdueApexes(World& world, const Terrain& terrain,
-                                     const ContentRegistry& content,
-                                     const std::vector<Viewer>& viewers, Rng& rng,
-                                     double nowMillis) {
-    for (std::size_t slot = 0; slot < bossClocks_.size(); ++slot) {
-        BiomeBossClock& clock = bossClocks_[slot];
-        // The standing flag is this pass's own (cullExtraTopBosses), and a
-        // band's upgrade since then has restarted the clock.
-        if (nowMillis < clock.apexReadyMillis || clock.apexStanding) {
-            clock.apexDueMillis = 0;
-            continue;
-        }
-        if (clock.apexDueMillis <= 0) {
-            clock.apexDueMillis =
-                nowMillis + bossRng_.range(kApexOverdueMinMillis, kApexOverdueMaxMillis);
-            continue;
-        }
-        if (nowMillis < clock.apexDueMillis) continue;
-        // A few goes, the band drawn afresh each time: a crowded one, or a
-        // fixture rolled off its table, is not a reason to wait.
-        for (int attempt = 0; attempt < 8; ++attempt) {
-            const std::uint16_t band = overdueApexBand(static_cast<std::uint16_t>(slot));
-            if (band == kInvalidIndex) break;
-            if (stockZone(world, terrain, content, zones_[band], band, viewers, rng, nowMillis,
-                          Slot::OverdueApex)) {
-                break;
-            }
-        }
-    }
+void SpawnSystem::spawnOverdueApexes(World&, const Terrain&, const ContentRegistry&,
+                                     const std::vector<Viewer>&, Rng&, double) {
+    // Apex spawns directly at kApexSpawnChance across all map zones without a
+    // biome cooldown, so overdue fallback placement is unnecessary.
 }
 
 std::uint16_t SpawnSystem::overdueApexBand(std::uint16_t slot) {
@@ -2298,7 +2273,8 @@ void SpawnSystem::noteStandingBosses(World& world, const CommandBuffer& commands
     topBosses_.clear();
     ambient_->each([&](Entity e, MobTag&, Transform& transform, Body&, MobType& type,
                        AmbientMob& ambient) {
-        if (type.rarity != Rarity::Eternal && type.rarity != Rarity::Apex) return;
+        // Only Eternal remains capped at one per biome; wild Apex mobs can coexist.
+        if (type.rarity != Rarity::Eternal) return;
         if (!isWorldRealm(transform.realm) || !isWholeAnimal(world, e)) return;
         // A nest's queen is her nest's, not her biome's.
         if (world.has<NestQueen>(e)) return;
@@ -2647,13 +2623,12 @@ bool SpawnSystem::stockZone(World& world, const Terrain& terrain, const ContentR
     // biome's eternal like any other super.
     type = rollStandIn(content, type, rarity, zone.biomeName, rng);
 
-    // A super may come out an eternal or an apex instead, if its biome's clock
-    // for that tier has run down. After the type roll, which is safe because a
-    // mob that is ambient at super is ambient at every tier above it; and never
-    // for a permanent fixture, which is a DPS post rather than an event. Never
-    // in a prestige twin, which has no clocks.
+    // Direct 25% Apex spawn across all map zones (excluding permanent fixtures).
+    // Remaining spawns continue through normal rarity progression and Eternal clock upgrades.
     bool upgraded = false;
-    if (rarity == Rarity::Super && !zone.prestige && !content.mob(type).neverAmbient) {
+    if (!content.mob(type).neverAmbient && rng.chance(kApexSpawnChance)) {
+        rarity = Rarity::Apex;
+    } else if (rarity == Rarity::Super && !zone.prestige && !content.mob(type).neverAmbient) {
         rarity = overdue ? Rarity::Apex : rollBossUpgrade(world, zone, nowMillis);
         upgraded = rarity != Rarity::Super;
     }
@@ -2966,6 +2941,10 @@ void SpawnSystem::announceIfNotable(World& world, const ContentRegistry& content
     // of its stock (user, 2026-11-13): there it is what the band is for, not
     // an event. Tagged, so its defeat goes as quietly. Eternals and apexes are
     // clock-rationed and announce wherever they stand.
+    if (rarity == Rarity::Apex && zone != kInvalidIndex) {
+        world.add<QuietBoss>(entity);
+        return;
+    }
     if (rarityIndex(rarity) < rarityIndex(Rarity::Eternal) &&
         bossChanceAt(realm, position, zone) > kQuietBossChance) {
         world.add<QuietBoss>(entity);
